@@ -13,7 +13,7 @@
         const db = firebase.firestore();
         // اتصال Firestore بطريقة long polling: الاتصال المباشر (WebChannel) بيرجع 503 عند بعض شبكات النت فالصفحة تفتكر نفسها offline والحجز يفشل
         db.settings({ experimentalForceLongPolling: true, experimentalAutoDetectLongPolling: false, merge: true }); // الاتنين مع بعض بيوقّعوا الصفحة
-        const BOOKING_VERSION = '3.1';
+        const BOOKING_VERSION = '3.2';
         // ===== بيكسل فيسبوك (نفس الكود المتسجل في لوحة الموقع: settings/site → seo.pixel) =====
         // بيسجل PageView لكل زيارة، و Lead لكل حجز جديد (eventID = كود الحجز عشان يتطابق بعدين مع Conversions API)
         // ملحوظة: ممنوع نبعت اسم الخدمة أو التخصص لفيسبوك (بيعتبرها بيانات صحية وممكن يقيّد البيكسل) — الفرع بس.
@@ -182,7 +182,7 @@
                     db.collection('branches').onSnapshot(s => setSt(p => ({ ...p, status: 'ok', branches: sortO(map(s)) })), fail),
                     db.collection('public_doctors').onSnapshot(s => setSt(p => ({ ...p, doctors: map(s) })), fail),
                     db.collection('specialties').onSnapshot(s => setSt(p => ({ ...p, specialties: sortO(map(s)) })), () => {}),
-                    db.collection('services').onSnapshot(s => setSt(p => ({ ...p, services: sortO(map(s)).filter(x => x.active !== false) })), () => {})
+                    db.collection('services').onSnapshot(s => setSt(p => ({ ...p, services: sortO(map(s)).filter(x => x.active !== false && x.web !== false) })), () => {})
                 ];
                 return () => { u.forEach(f => f()); clearTimeout(t); };
             }, [tryN, live]);
