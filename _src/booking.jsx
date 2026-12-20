@@ -13,7 +13,7 @@
         const db = firebase.firestore();
         // اتصال Firestore بطريقة long polling: الاتصال المباشر (WebChannel) بيرجع 503 عند بعض شبكات النت فالصفحة تفتكر نفسها offline والحجز يفشل
         db.settings({ experimentalForceLongPolling: true, experimentalAutoDetectLongPolling: false, merge: true }); // الاتنين مع بعض بيوقّعوا الصفحة
-        const BOOKING_VERSION = '3.5';
+        const BOOKING_VERSION = '3.6';
         // ===== بيكسل فيسبوك (نفس الكود المتسجل في لوحة الموقع: settings/site → seo.pixel) =====
         // بيسجل PageView لكل زيارة، و Lead لكل حجز جديد (eventID = كود الحجز عشان يتطابق بعدين مع Conversions API)
         // ملحوظة: ممنوع نبعت اسم الخدمة أو التخصص لفيسبوك (بيعتبرها بيانات صحية وممكن يقيّد البيكسل) — الفرع بس.
@@ -291,8 +291,9 @@
             const cands0 = suggest.map(x => x.d), cands = editing && initial.doctorId ? [...cands0].sort((a, b) => (b.id === initial.doctorId) - (a.id === initial.doctorId)) : cands0;
             const freeFor = d => { if (!f.date || !doctorWorks(d, f.branchId, f.date)) return [];
                 const own2 = editing && initial.branchId === f.branchId && (initial.doctorId || '') === d.id && initial.date === f.date ? initial.time : null;
-                const bk = new Set(daySlots.filter(x => x.branchId === f.branchId && (x.doctorId || '') === d.id && x.time !== own2).map(x => x.time));
-                return SLOTS.filter(v => { if (bk.has(v)) return false; if (f.date === today && v !== own2) { const [h, m] = v.split(':').map(Number); if (h * 60 + m <= nowMin) return false; } return true; }); };
+                const tMin = t => { const p = String(t || '').split(':').map(Number); if (isNaN(p[0])) return null; return (p[0] < 9 ? p[0] + 12 : p[0]) * 60 + (p[1] || 0); };
+                const bk = daySlots.filter(x => x.branchId === f.branchId && (x.doctorId || '') === d.id && x.time !== own2).map(x => tMin(x.time)).filter(m => m != null);
+                return SLOTS.filter(v => { const vm = tMin(v); if (bk.some(m => Math.abs(m - vm) < 30)) return false; if (f.date === today && v !== own2) { const [h, m] = v.split(':').map(Number); if (h * 60 + m <= nowMin) return false; } return true; }); };
             const freeMap = f.date ? cands.map(d => [d, freeFor(d)]) : [];
             const off = !!(f.date && cands.length && !cands.some(d => doctorWorks(d, f.branchId, f.date)));
             const slots = SLOTS.filter(v => freeMap.some(([, L]) => L.includes(v)));
