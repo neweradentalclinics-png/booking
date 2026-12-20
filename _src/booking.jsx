@@ -13,7 +13,7 @@
         const db = firebase.firestore();
         // اتصال Firestore بطريقة long polling: الاتصال المباشر (WebChannel) بيرجع 503 عند بعض شبكات النت فالصفحة تفتكر نفسها offline والحجز يفشل
         db.settings({ experimentalForceLongPolling: true, experimentalAutoDetectLongPolling: false, merge: true }); // الاتنين مع بعض بيوقّعوا الصفحة
-        const BOOKING_VERSION = '3.3';
+        const BOOKING_VERSION = '3.4';
         // ===== بيكسل فيسبوك (نفس الكود المتسجل في لوحة الموقع: settings/site → seo.pixel) =====
         // بيسجل PageView لكل زيارة، و Lead لكل حجز جديد (eventID = كود الحجز عشان يتطابق بعدين مع Conversions API)
         // ملحوظة: ممنوع نبعت اسم الخدمة أو التخصص لفيسبوك (بيعتبرها بيانات صحية وممكن يقيّد البيكسل) — الفرع بس.
@@ -212,7 +212,6 @@
                 b.address && [I.pin(), T('العنوان', 'Address'), b.address],
                 b.hours && [I.clock(), T('مواعيد العمل', 'Working hours'), b.hours],
                 b.waitTime && [I.wait(), T('مدة الانتظار المتوقعة', 'Expected waiting time'), b.waitTime],
-                [I.money(), T('التكلفة المتوقعة', 'Expected cost'), estimate || (b.consultFee ? T('الكشف: ', 'Consultation: ') + b.consultFee : T('بتتحدد بعد الكشف', 'Determined after examination'))],
                 b.phone && [I.phone(), T('تليفون الفرع', 'Branch phone'), <a href={'tel:' + b.phone} dir="ltr" className="underline">{b.phone}</a>]
             ].filter(Boolean);
             return (
@@ -282,11 +281,17 @@
             const suggest = matched.length ? matched : scored;
             const specName = id => (pub.specialties.find(s => s.id === id) || {}).name;
             const doc = pub.doctors.find(d => d.id === f.doctorId);
-            const off = !!(f.doctorId && f.date && !doctorWorks(doc, f.branchId, f.date));
-            const own = editing && initial.branchId === f.branchId && (initial.doctorId || '') === f.doctorId && initial.date === f.date ? initial.time : null;
-            const booked = new Set(daySlots.filter(x => x.branchId === f.branchId && (x.doctorId || '') === f.doctorId && x.time !== own).map(x => x.time));
-            const today = localDay(), now = new Date();
-            const slots = (!f.doctorId || !f.date || off) ? [] : SLOTS.filter(v => { if (booked.has(v)) return false; if (f.date === today) { const [h, m] = v.split(':').map(Number); if (h * 60 + m <= now.getHours() * 60 + now.getMinutes() && v !== own) return false; } return true; });
+            // v3.4 حجز ذكي: المريض بيختار اليوم والساعة بس، والسيستم بيختار الدكتور المناسب للخدمة والفاضي في الميعاد ده
+            const today = localDay(), now = new Date(), nowMin = now.getHours() * 60 + now.getMinutes();
+            const cands0 = suggest.map(x => x.d), cands = editing && initial.doctorId ? [...cands0].sort((a, b) => (b.id === initial.doctorId) - (a.id === initial.doctorId)) : cands0;
+            const freeFor = d => { if (!f.date || !doctorWorks(d, f.branchId, f.date)) return [];
+                const own2 = editing && initial.branchId === f.branchId && (initial.doctorId || '') === d.id && initial.date === f.date ? initial.time : null;
+                const bk = new Set(daySlots.filter(x => x.branchId === f.branchId && (x.doctorId || '') === d.id && x.time !== own2).map(x => x.time));
+                return SLOTS.filter(v => { if (bk.has(v)) return false; if (f.date === today && v !== own2) { const [h, m] = v.split(':').map(Number); if (h * 60 + m <= nowMin) return false; } return true; }); };
+            const freeMap = f.date ? cands.map(d => [d, freeFor(d)]) : [];
+            const off = !!(f.date && cands.length && !cands.some(d => doctorWorks(d, f.branchId, f.date)));
+            const slots = SLOTS.filter(v => freeMap.some(([, L]) => L.includes(v)));
+            const pickTime = v => { const hit = freeMap.find(([, L]) => L.includes(v)); set({ time: v, doctorId: hit ? hit[0].id : '' }); };
             const lo = chosen.reduce((t, s) => t + num(s.priceFrom), 0), hi = chosen.reduce((t, s) => t + (num(s.priceTo) || num(s.priceFrom)), 0);
             const estimate = chosen.length ? (lo || hi ? (hi > lo ? num(lo).toLocaleString('en-US') + ' – ' + money(hi) : money(lo)) : T('حسب الحالة', 'Varies')) : '';
             const toggleSvc = id => set({ serviceIds: f.serviceIds.includes(id) ? f.serviceIds.filter(x => x !== id) : [...f.serviceIds, id], doctorId: '', time: '' });
@@ -295,9 +300,8 @@
             const submit = async e => {
                 e.preventDefault();
                 if (!f.branchId) return alert('error', T('اختار الفرع', 'Choose a branch'));
-                if (!f.doctorId) return alert('error', T('اختار الدكتور', 'Choose a doctor'));
-                if (off) return alert('error', T('الدكتور مش متاح في اليوم ده', 'Doctor not available that day'));
-                if (!f.time) return alert('error', T('اختار الوقت', 'Choose a time'));
+                if (!f.date) return alert('error', T('اختار اليوم', 'Choose a day'));
+                if (!f.time || !f.doctorId) return alert('error', T('اختار الوقت', 'Choose a time'));
                 const fp = fullPhone(f.cc, f.phone); if (!fp) return alert('error', phoneErr(f.cc, T));
                 if (!lockSend()) return; setBusy(true);
                 const base = { patientName: f.name.trim(), phone: fp, branchId: f.branchId, doctorId: f.doctorId, doctorName: (doc && doc.name) || '', service: (chosen.map(s => s.name).join('، ') || T('كشف', 'Checkup')).slice(0, 200), serviceIds: f.serviceIds.slice(0, 20), estimate: (estimate || (branch && branch.consultFee ? T('الكشف: ', 'Consultation: ') + branch.consultFee : '')).slice(0, 80), date: f.date, time: f.time };
@@ -361,46 +365,31 @@
                         {dept === 'derma' && <p className="col-span-2 text-[11px] font-bold text-gold-700 bg-gold-50 rounded-xl px-3 py-2">{T('الجلدية متاحة في: ', 'Dermatology is available at: ')}{pub.dermaBranches.map(b => b.name).join('، ')}</p>}
                     </div>}
                     <div><Label n="1">{T('اختار الفرع', 'Choose a branch')}</Label><BranchPicker branches={pub.branches} value={f.branchId} onChange={id => set({ branchId: id, doctorId: '', time: '' })} /></div>
-                    {branch && <BranchInfo b={branch} estimate={estimate ? estimate + T(' (تقريبي)', ' (approx.)') : ''} />}
+                    {branch && <BranchInfo b={branch} />}
 
                     {branch && pub.services.length > 0 && <div className="animate-fade-in">
                         <Label n="2">{T('محتاج إيه؟ (اختياري — تقدر تختار أكتر من خدمة)', 'What do you need? (optional — pick one or more)')}</Label>
-                        <div className="space-y-3">{[...pub.specialties, { id: '', name: T('خدمات تانية', 'Other services') }].map(sp => { const list = pub.services.filter(s => (s.specialtyId || '') === sp.id || (sp.id === '' && !pub.specialties.some(x => x.id === s.specialtyId))); if (!list.length) return null; return (
-                            <div key={sp.id || 'o'}><p className="text-[11px] font-black text-gray-400 mb-1.5">{sp.name}</p>
-                                <div className="flex flex-wrap gap-2">{list.map(s => { const on = f.serviceIds.includes(s.id); return (
-                                    <button key={s.id} type="button" onClick={() => toggleSvc(s.id)} title={s.note || ''} className={`text-right px-3 py-2 rounded-xl border-2 transition-all ${on ? 'bg-gold-50 border-gold-500' : 'bg-white border-gray-200 hover:border-gold-300'}`}>
-                                        <span className="block text-xs font-black text-gray-800">{on ? '✓ ' : ''}{s.name}</span>
-                                        <span className="block text-[10px] font-bold text-gold-700">{priceText(s)}{s.duration ? ' • ' + s.duration : ''}</span>
-                                    </button>); })}</div></div>); })}</div>
-                        {estimate && <div className="mt-3 bg-gold-50 border border-gold-200 rounded-2xl p-3 flex items-center justify-between gap-2"><span className="text-sm font-black text-gray-800">{T('التكلفة المتوقعة', 'Expected cost')}</span><span className="text-base font-black text-gold-700">{estimate}</span></div>}
-                        {estimate && <p className="text-[10px] font-bold text-gray-400 mt-1">{T('السعر تقريبي وبيتحدد نهائياً بعد الكشف.', 'Approximate — final price is set after examination.')}</p>}
+                        {(() => { const groups = [...pub.specialties, { id: '', name: T('خدمات تانية', 'Other services') }].map(sp => ({ sp, list: pub.services.filter(s => ((s.specialtyId || '') === sp.id || (sp.id === '' && !pub.specialties.some(x => x.id === s.specialtyId))) && !f.serviceIds.includes(s.id)) })).filter(g => g.list.length);
+                            return <select value="" onChange={e => { if (e.target.value) toggleSvc(e.target.value); }} className={inp} data-svc-select>
+                                <option value="">{f.serviceIds.length ? T('+ ضيف خدمة تانية', '+ Add another service') : T('اختار الخدمة', 'Choose a service')}</option>
+                                {groups.map(g => <optgroup key={g.sp.id || 'o'} label={g.sp.name}>{g.list.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</optgroup>)}</select>; })()}
+                        {chosen.length > 0 && <div className="flex flex-wrap gap-2 mt-2">{chosen.map(s => <span key={s.id} className="inline-flex items-center gap-1.5 bg-gold-50 border border-gold-300 rounded-xl px-3 py-1.5 text-xs font-black text-gray-800">✓ {s.name}<button type="button" onClick={() => toggleSvc(s.id)} className="text-gray-400 hover:text-red-500 font-black" aria-label={T('شيل', 'Remove')}>✕</button></span>)}</div>}
                     </div>}
 
                     {branch && <div className="animate-fade-in">
-                        <Label n={pub.services.length ? '3' : '2'}>{T('اختار الدكتور', 'Choose your doctor')}</Label>
-                        {specIds.length > 0 && !matched.length && <p className="text-xs font-bold text-amber-700 bg-amber-50 rounded-xl p-2.5 mb-2">{T('مفيش دكتور متحدد للخدمة دي في الفرع ده — تقدر تختار من دكاترة الفرع.', 'No doctor is set for this service here — choose any doctor in this branch.')}</p>}
-                        {suggest.length === 0 ? <p className="text-sm font-bold text-gray-500">{T('مفيش دكاترة متاحين في الفرع ده حالياً.', 'No doctors available in this branch right now.')}</p> :
-                        <div className="grid sm:grid-cols-2 gap-2">{suggest.map(({ d, n }) => { const on = f.doctorId === d.id; return (
-                            <button key={d.id} type="button" onClick={() => set({ doctorId: d.id, time: '' })} className={`text-right p-3 rounded-2xl border-2 transition-all ${on ? 'bg-gold-50 border-gold-500' : 'bg-white border-gray-200 hover:border-gold-300'}`}>
-                                <span className="flex items-center gap-2"><span className="w-9 h-9 rounded-full bg-gold-100 text-gold-700 font-black flex items-center justify-center shrink-0">{(d.name || '?').trim().charAt(0)}</span>
-                                    <span className="min-w-0"><span className="block text-sm font-black text-gray-800 truncate">{T('د. ', 'Dr. ')}{d.name}</span>
-                                        <span className="block text-[10px] font-bold text-gray-400 truncate">{(d.specs || []).map(specName).filter(Boolean).join('، ') || (dept === 'derma' ? T('جلدية', 'Dermatology') : T('طب أسنان عام', 'General dentistry'))}</span></span>
-                                    {specIds.length > 0 && n > 0 && <span className="mr-auto text-[9px] font-black text-emerald-700 bg-emerald-50 rounded-md px-1.5 py-0.5 shrink-0">{T('مناسب للخدمة', 'Fits')}</span>}</span>
-                            </button>); })}</div>}
-                    </div>}
-
-                    {f.doctorId && <div className="animate-fade-in">
-                        <Label n={pub.services.length ? '4' : '3'}>{T('اليوم والوقت', 'Date & time')}</Label>
+                        <Label n={pub.services.length ? '3' : '2'}>{T('اليوم والوقت', 'Date & time')}</Label>
+                        {!cands.length && <p className="text-sm font-bold text-gray-500 mb-2">{T('مفيش مواعيد أونلاين في الفرع ده حالياً — كلّمنا على تليفون الفرع.', 'No online slots in this branch right now — please call the branch.')}</p>}
                         <input type="date" required value={f.date} min={today} onChange={e => set({ date: e.target.value, time: '' })} className={inp + ' mb-3'} />
-                        {f.date && (off ? <p className="text-sm font-bold text-red-600 bg-red-50 p-3 rounded-xl text-center">{T('الدكتور غير متاح في اليوم ده — اختار يوم تاني أو دكتور تاني.', 'The doctor is not available on this day — pick another day or doctor.')}</p>
-                            : slots.length ? <div className="grid grid-cols-3 sm:grid-cols-5 gap-2" dir="ltr">{slots.map(v => <button key={v} type="button" onClick={() => set({ time: v })} className={`py-2.5 rounded-xl text-xs font-black border-2 transition-all ${f.time === v ? 'bg-gold-500 text-white border-gold-500 shadow' : 'bg-white text-gray-600 border-gray-100 hover:border-gold-300'}`}>{fmtTime(v)}</button>)}</div>
+                        {f.date && (off ? <p className="text-sm font-bold text-red-600 bg-red-50 p-3 rounded-xl text-center">{T('مفيش مواعيد في اليوم ده — اختار يوم تاني.', 'No appointments on this day — pick another day.')}</p>
+                            : slots.length ? <div className="grid grid-cols-3 sm:grid-cols-5 gap-2" dir="ltr">{slots.map(v => <button key={v} type="button" onClick={() => pickTime(v)} className={`py-2.5 rounded-xl text-xs font-black border-2 transition-all ${f.time === v ? 'bg-gold-500 text-white border-gold-500 shadow' : 'bg-white text-gray-600 border-gray-100 hover:border-gold-300'}`}>{fmtTime(v)}</button>)}</div>
                             : <p className="text-sm font-bold text-red-500 bg-red-50 p-3 rounded-xl text-center">{T('مفيش مواعيد متاحة في اليوم ده.', 'No available times on this day.')}</p>)}
                     </div>}
 
                     {f.time && <div className="animate-fade-in space-y-3">
-                        <Label n={pub.services.length ? '5' : '4'}>{T('بياناتك', 'Your details')}</Label>
+                        <Label n={pub.services.length ? '4' : '3'}>{T('بياناتك', 'Your details')}</Label>
                         <input required maxLength={100} value={f.name} onChange={e => set({ name: e.target.value })} placeholder={T('الاسم بالكامل', 'Full name')} className={inp} />
                         <PhoneField cc={f.cc} num={f.phone} onCc={v => set({ cc: v })} onNum={v => set({ phone: v })} T={T} inp={inp} />
+                        {estimate && <div className="bg-gold-50 border border-gold-200 rounded-2xl p-3" data-estimate><div className="flex items-center justify-between gap-2"><span className="text-sm font-black text-gray-800">{T('السعر التقريبي', 'Approximate price')}</span><span className="text-base font-black text-gold-700">{estimate}</span></div><p className="text-[10px] font-bold text-gray-400 mt-1">{T('السعر تقريبي وبيتحدد نهائياً بعد الكشف.', 'Approximate — the final price is set after examination.')}</p></div>}
                         <button disabled={busy} className="w-full bg-gradient-to-r from-gold-600 to-gold-400 text-white font-black py-4 rounded-2xl shadow-lg text-lg disabled:opacity-60">{busy ? '...' : editing ? T('حفظ التعديل', 'Save changes') : T('تأكيد الحجز', 'Confirm booking')}</button>
                     </div>}
                 </form>
@@ -443,12 +432,7 @@
                     {pub.branches.length > 1 && <div><Label n="2">{T('الفرع الأقرب ليك (اختياري)', 'Nearest branch (optional)')}</Label>
                         <div className="flex flex-wrap gap-2"><button type="button" onClick={() => set({ branchId: '', doctorId: '' })} className={`px-4 py-2.5 rounded-xl text-sm font-black border-2 ${!f.branchId ? 'bg-gold-500 text-white border-gold-500' : 'bg-white text-gray-700 border-gray-200'}`}>{T('أي فرع', 'Any')}</button>
                             {pub.branches.map(b => <button key={b.id} type="button" onClick={() => set({ branchId: b.id, doctorId: '' })} className={`px-4 py-2.5 rounded-xl text-sm font-black border-2 ${f.branchId === b.id ? 'bg-gold-500 text-white border-gold-500' : 'bg-white text-gray-700 border-gray-200'}`}>{b.name}</button>)}</div></div>}
-                    <div><Label n={pub.branches.length > 1 ? '3' : '2'}>{T('عايز تسأل دكتور معين؟', 'Ask a specific doctor?')}</Label>
-                        <div className="grid sm:grid-cols-2 gap-2">
-                            <button type="button" onClick={() => set({ doctorId: '' })} className={`text-right p-3 rounded-2xl border-2 text-sm font-black ${!f.doctorId ? 'bg-gold-50 border-gold-500' : 'bg-white border-gray-200'}`}>{T('أي دكتور مناسب', 'Any suitable doctor')}{docs.length ? <span className="block text-[10px] font-bold text-gray-400">{T('هيوصل لـ ', 'Goes to ')}{docs.length}{T(' دكتور', ' doctors')}</span> : null}</button>
-                            {docs.map(d => <button key={d.id} type="button" onClick={() => set({ doctorId: d.id })} className={`text-right p-3 rounded-2xl border-2 text-sm font-black ${f.doctorId === d.id ? 'bg-gold-50 border-gold-500' : 'bg-white border-gray-200'}`}>{T('د. ', 'Dr. ')}{d.name}</button>)}
-                        </div></div>
-                    <div className="space-y-3"><Label n={pub.branches.length > 1 ? '4' : '3'}>{T('سؤالك', 'Your question')}</Label>
+                    <div className="space-y-3"><Label n={pub.branches.length > 1 ? '3' : '2'}>{T('سؤالك', 'Your question')}</Label>
                         <textarea required rows="5" maxLength={2000} value={f.question} onChange={e => set({ question: e.target.value })} placeholder={T('اشرح المشكلة: فين بالظبط، من إمتى، فيه ألم ولا لأ...', 'Describe the issue: where, since when, any pain...')} className={inp} />
                         <input required maxLength={100} value={f.name} onChange={e => set({ name: e.target.value })} placeholder={T('الاسم', 'Name')} className={inp} />
                         <PhoneField cc={f.cc} num={f.phone} onCc={v => set({ cc: v })} onNum={v => set({ phone: v })} T={T} inp={inp} />
