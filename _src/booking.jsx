@@ -13,7 +13,7 @@
         const db = firebase.firestore();
         // اتصال Firestore بطريقة long polling: الاتصال المباشر (WebChannel) بيرجع 503 عند بعض شبكات النت فالصفحة تفتكر نفسها offline والحجز يفشل
         db.settings({ experimentalForceLongPolling: true, experimentalAutoDetectLongPolling: false, merge: true }); // الاتنين مع بعض بيوقّعوا الصفحة
-        const BOOKING_VERSION = '3.2';
+        const BOOKING_VERSION = '3.3';
         // ===== بيكسل فيسبوك (نفس الكود المتسجل في لوحة الموقع: settings/site → seo.pixel) =====
         // بيسجل PageView لكل زيارة، و Lead لكل حجز جديد (eventID = كود الحجز عشان يتطابق بعدين مع Conversions API)
         // ملحوظة: ممنوع نبعت اسم الخدمة أو التخصص لفيسبوك (بيعتبرها بيانات صحية وممكن يقيّد البيكسل) — الفرع بس.
@@ -106,6 +106,23 @@
         const slotId = (b, d, date, time) => [b, d || 'none', date, time].join('_');
         // حد أقصى للحجوزات الجاية لكل رقم موبايل — نفس اللي في الموقع، والقواعد (firestore.rules) بتشترطه في كل حجز أونلاين
         const BK_MAX_PER_PHONE = 2;
+        // v3.3: رقم الموبايل لازم يبقى كامل وصحيح — مصر 11 رقم (010/011/012/015)، وباقي الدول العربية بمفتاحها وعدد أرقامها
+        const CC = [['EG', '+20', 'مصر', 'Egypt', '🇪🇬', /^01[0125]\d{8}$/, '01xxxxxxxxx'], ['SA', '+966', 'السعودية', 'Saudi Arabia', '🇸🇦', /^5\d{8}$/, '5xxxxxxxx'], ['AE', '+971', 'الإمارات', 'UAE', '🇦🇪', /^5\d{8}$/, '5xxxxxxxx'], ['KW', '+965', 'الكويت', 'Kuwait', '🇰🇼', /^[569]\d{7}$/, 'xxxxxxxx'],
+            ['QA', '+974', 'قطر', 'Qatar', '🇶🇦', /^[3567]\d{7}$/, 'xxxxxxxx'], ['BH', '+973', 'البحرين', 'Bahrain', '🇧🇭', /^[36]\d{7}$/, 'xxxxxxxx'], ['OM', '+968', 'عُمان', 'Oman', '🇴🇲', /^[79]\d{7}$/, 'xxxxxxxx'], ['JO', '+962', 'الأردن', 'Jordan', '🇯🇴', /^7[789]\d{7}$/, '7xxxxxxxx'],
+            ['SD', '+249', 'السودان', 'Sudan', '🇸🇩', /^[19]\d{8}$/, '9xxxxxxxx'], ['LY', '+218', 'ليبيا', 'Libya', '🇱🇾', /^9[1-6]\d{7}$/, '9xxxxxxxx'], ['IQ', '+964', 'العراق', 'Iraq', '🇮🇶', /^7\d{9}$/, '7xxxxxxxxx'], ['SY', '+963', 'سوريا', 'Syria', '🇸🇾', /^9\d{8}$/, '9xxxxxxxx'],
+            ['LB', '+961', 'لبنان', 'Lebanon', '🇱🇧', /^(3\d{6}|(7\d|81)\d{6})$/, '3xxxxxx'], ['PS', '+970', 'فلسطين', 'Palestine', '🇵🇸', /^5[69]\d{7}$/, '59xxxxxxx'], ['YE', '+967', 'اليمن', 'Yemen', '🇾🇪', /^7\d{8}$/, '7xxxxxxxx'], ['TN', '+216', 'تونس', 'Tunisia', '🇹🇳', /^[2459]\d{7}$/, 'xxxxxxxx'],
+            ['DZ', '+213', 'الجزائر', 'Algeria', '🇩🇿', /^[567]\d{8}$/, '5xxxxxxxx'], ['MA', '+212', 'المغرب', 'Morocco', '🇲🇦', /^[67]\d{8}$/, '6xxxxxxxx'], ['MR', '+222', 'موريتانيا', 'Mauritania', '🇲🇷', /^[234]\d{7}$/, 'xxxxxxxx'], ['SO', '+252', 'الصومال', 'Somalia', '🇸🇴', /^[679]\d{7,8}$/, '6xxxxxxx'],
+            ['DJ', '+253', 'جيبوتي', 'Djibouti', '🇩🇯', /^77\d{6}$/, '77xxxxxx'], ['KM', '+269', 'جزر القمر', 'Comoros', '🇰🇲', /^[34]\d{6}$/, '3xxxxxx']];
+        const digitsOf = v => String(v || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/\D/g, '');
+        // بيرجع الرقم بالشكل اللي بيتسجل (مصر: 01xxxxxxxxx — غير كده: +كود الدولة والرقم) أو null لو غلط
+        const fullPhone = (cc, num) => { const c = CC.find(x => x[0] === cc) || CC[0]; let d = digitsOf(num);
+            if (c[0] === 'EG') { if (d.startsWith('20') && d.length === 12) d = d.slice(2); if (d.startsWith('0020')) d = d.slice(4); if (/^1[0125]\d{8}$/.test(d)) d = '0' + d; return c[5].test(d) ? d : null; }
+            const k = c[1].slice(1); if (d.startsWith('00' + k)) d = d.slice(2 + k.length); else if (d.startsWith(k) && !c[5].test(d)) d = d.slice(k.length); d = d.replace(/^0+/, ''); return c[5].test(d) ? c[1] + d : null; };
+        const splitPhone = ph => { const p = String(ph || ''); if (p.startsWith('+')) { const c = CC.filter(x => x[0] !== 'EG').sort((a, b) => b[1].length - a[1].length).find(x => p.startsWith(x[1])); if (c) return { cc: c[0], num: p.slice(c[1].length) }; } return { cc: 'EG', num: p }; };
+        const phoneErr = (cc, T) => { const c = CC.find(x => x[0] === cc) || CC[0]; return c[0] === 'EG' ? T('رقم الموبايل لازم يبقى 11 رقم ويبدأ بـ 010 أو 011 أو 012 أو 015', 'Mobile must be 11 digits starting with 010, 011, 012 or 015') : T('رقم الموبايل مش صحيح لـ ' + c[2] + ' — اكتبه كامل من غير مفتاح الدولة (مثال: ' + c[6] + ')', 'Invalid ' + c[3] + ' mobile number — enter it in full without the country code (e.g. ' + c[6] + ')'); };
+        function PhoneField({ cc, num, onCc, onNum, T, ph, inp }) { const c = CC.find(x => x[0] === cc) || CC[0];
+            return <div className="flex gap-2" dir="ltr"><select value={cc} onChange={e => onCc(e.target.value)} className={inp + ' !w-[128px] shrink-0 text-left px-2'} aria-label={T('مفتاح الدولة', 'Country code')}>{CC.map(x => <option key={x[0]} value={x[0]}>{x[4] + ' ' + x[1] + ' ' + T(x[2], x[3])}</option>)}</select>
+                <input required type="tel" inputMode="numeric" maxLength={20} value={num} onChange={e => onNum(e.target.value)} placeholder={ph || c[6]} dir="ltr" className={inp + ' text-left flex-1 min-w-0'} /></div>; }
         const bkPhoneKey = ph => String(ph || '').replace(/\D/g, '').slice(-10);
         const bkPb = list => ({ list, toks: list.map(x => x.t), at: Date.now() });
         // ===== مصدر الحجز: حملة ميتا / جوجل / الموقع / واتساب / مباشر — بيتحفظ أول ما الزائر يدخل (30 يوم) ويتسجل مع الحجز =====
@@ -229,7 +246,7 @@
                 return 'dental';
             });
             const pub = useMemo(() => deptView(pubAll, dept), [pubAll, dept]);
-            const [f, setF] = useState(() => ({ name: '', phone: '', branchId: '', serviceIds: [], doctorId: '', date: '', time: '', ...(initial ? { name: initial.patientName, phone: initial.phone, branchId: initial.branchId, serviceIds: initial.serviceIds || [], doctorId: initial.doctorId || '', date: initial.date, time: initial.time } : {}) }));
+            const [f, setF] = useState(() => ({ name: '', phone: '', cc: 'EG', branchId: '', serviceIds: [], doctorId: '', date: '', time: '', ...(initial ? { name: initial.patientName, ...((p0 => ({ phone: p0.num, cc: p0.cc }))(splitPhone(initial.phone))), branchId: initial.branchId, serviceIds: initial.serviceIds || [], doctorId: initial.doctorId || '', date: initial.date, time: initial.time } : {}) }));
             const [daySlots, setDaySlots] = useState([]);
             const [busy, setBusy] = useState(false);
             const presetDone = useRef(false);
@@ -281,8 +298,9 @@
                 if (!f.doctorId) return alert('error', T('اختار الدكتور', 'Choose a doctor'));
                 if (off) return alert('error', T('الدكتور مش متاح في اليوم ده', 'Doctor not available that day'));
                 if (!f.time) return alert('error', T('اختار الوقت', 'Choose a time'));
+                const fp = fullPhone(f.cc, f.phone); if (!fp) return alert('error', phoneErr(f.cc, T));
                 if (!lockSend()) return; setBusy(true);
-                const base = { patientName: f.name.trim(), phone: String(f.phone || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[^\d+]/g, '').slice(0, 20), branchId: f.branchId, doctorId: f.doctorId, doctorName: (doc && doc.name) || '', service: (chosen.map(s => s.name).join('، ') || T('كشف', 'Checkup')).slice(0, 200), serviceIds: f.serviceIds.slice(0, 20), estimate: (estimate || (branch && branch.consultFee ? T('الكشف: ', 'Consultation: ') + branch.consultFee : '')).slice(0, 80), date: f.date, time: f.time };
+                const base = { patientName: f.name.trim(), phone: fp, branchId: f.branchId, doctorId: f.doctorId, doctorName: (doc && doc.name) || '', service: (chosen.map(s => s.name).join('، ') || T('كشف', 'Checkup')).slice(0, 200), serviceIds: f.serviceIds.slice(0, 20), estimate: (estimate || (branch && branch.consultFee ? T('الكشف: ', 'Consultation: ') + branch.consultFee : '')).slice(0, 80), date: f.date, time: f.time };
                 const sid = slotId(base.branchId, base.doctorId, base.date, base.time);
                 try {
                     if (editing) {
@@ -382,7 +400,7 @@
                     {f.time && <div className="animate-fade-in space-y-3">
                         <Label n={pub.services.length ? '5' : '4'}>{T('بياناتك', 'Your details')}</Label>
                         <input required maxLength={100} value={f.name} onChange={e => set({ name: e.target.value })} placeholder={T('الاسم بالكامل', 'Full name')} className={inp} />
-                        <input required type="tel" maxLength={30} value={f.phone} onChange={e => set({ phone: e.target.value })} placeholder="01xxxxxxxxx" dir="ltr" className={inp + ' text-left'} />
+                        <PhoneField cc={f.cc} num={f.phone} onCc={v => set({ cc: v })} onNum={v => set({ phone: v })} T={T} inp={inp} />
                         <button disabled={busy} className="w-full bg-gradient-to-r from-gold-600 to-gold-400 text-white font-black py-4 rounded-2xl shadow-lg text-lg disabled:opacity-60">{busy ? '...' : editing ? T('حفظ التعديل', 'Save changes') : T('تأكيد الحجز', 'Confirm booking')}</button>
                     </div>}
                 </form>
@@ -391,7 +409,7 @@
 
         // ===================== استشارة أونلاين =====================
         function ConsultForm({ pub, onDone, alert }) {
-            const [f, setF] = useState({ name: '', phone: '', branchId: '', specId: '', doctorId: '', question: '' });
+            const [f, setF] = useState({ name: '', phone: '', cc: 'EG', branchId: '', specId: '', doctorId: '', question: '' });
             const [busy, setBusy] = useState(false);
             const set = p => setF(x => ({ ...x, ...p }));
             const docs = pub.doctors.filter(d => (!f.branchId || (d.branchIds || []).includes(f.branchId)) && (!f.specId || (d.specs || []).includes(f.specId)));
@@ -399,10 +417,11 @@
             const submit = async e => {
                 e.preventDefault();
                 if (!f.question.trim()) return alert('error', T('اكتب سؤالك', 'Write your question'));
+                const fp = fullPhone(f.cc, f.phone); if (!fp) return alert('error', phoneErr(f.cc, T));
                 if (!lockSend()) return; setBusy(true);
                 const d = pub.doctors.find(x => x.id === f.doctorId);
                 const targets = d ? [d.id] : docs.slice(0, 30).map(x => x.id);
-                const data = { name: f.name.trim(), phone: f.phone.trim(), branchId: f.branchId, topic: spec ? spec.name : T('عام', 'General'), doctorId: d ? d.id : '', doctorName: d ? d.name : '', targets, question: f.question.trim(), status: 'new', createdAt: new Date().toISOString() };
+                const data = { name: f.name.trim(), phone: fp, branchId: f.branchId, topic: spec ? spec.name : T('عام', 'General'), doctorId: d ? d.id : '', doctorName: d ? d.name : '', targets, question: f.question.trim(), status: 'new', createdAt: new Date().toISOString() };
                 try {
                     let code = null;
                     for (let i = 0; i < 5 && !code; i++) {
@@ -432,7 +451,7 @@
                     <div className="space-y-3"><Label n={pub.branches.length > 1 ? '4' : '3'}>{T('سؤالك', 'Your question')}</Label>
                         <textarea required rows="5" maxLength={2000} value={f.question} onChange={e => set({ question: e.target.value })} placeholder={T('اشرح المشكلة: فين بالظبط، من إمتى، فيه ألم ولا لأ...', 'Describe the issue: where, since when, any pain...')} className={inp} />
                         <input required maxLength={100} value={f.name} onChange={e => set({ name: e.target.value })} placeholder={T('الاسم', 'Name')} className={inp} />
-                        <input required type="tel" maxLength={30} value={f.phone} onChange={e => set({ phone: e.target.value })} placeholder={T('رقم الموبايل (واتساب)', 'Mobile (WhatsApp)')} dir="ltr" className={inp + ' text-left'} />
+                        <PhoneField cc={f.cc} num={f.phone} onCc={v => set({ cc: v })} onNum={v => set({ phone: v })} T={T} inp={inp} />
                         <button disabled={busy} className="w-full bg-gradient-to-r from-gold-600 to-gold-400 text-white font-black py-4 rounded-2xl shadow-lg text-lg disabled:opacity-60">{busy ? '...' : T('ابعت الاستشارة', 'Send question')}</button>
                     </div>
                 </form>
