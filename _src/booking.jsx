@@ -13,7 +13,7 @@
         const db = firebase.firestore();
         // اتصال Firestore بطريقة long polling: الاتصال المباشر (WebChannel) بيرجع 503 عند بعض شبكات النت فالصفحة تفتكر نفسها offline والحجز يفشل
         db.settings({ experimentalForceLongPolling: true, experimentalAutoDetectLongPolling: false, merge: true }); // الاتنين مع بعض بيوقّعوا الصفحة
-        const BOOKING_VERSION = '3.4';
+        const BOOKING_VERSION = '3.5';
         // ===== بيكسل فيسبوك (نفس الكود المتسجل في لوحة الموقع: settings/site → seo.pixel) =====
         // بيسجل PageView لكل زيارة، و Lead لكل حجز جديد (eventID = كود الحجز عشان يتطابق بعدين مع Conversions API)
         // ملحوظة: ممنوع نبعت اسم الخدمة أو التخصص لفيسبوك (بيعتبرها بيانات صحية وممكن يقيّد البيكسل) — الفرع بس.
@@ -120,8 +120,13 @@
             const k = c[1].slice(1); if (d.startsWith('00' + k)) d = d.slice(2 + k.length); else if (d.startsWith(k) && !c[5].test(d)) d = d.slice(k.length); d = d.replace(/^0+/, ''); return c[5].test(d) ? c[1] + d : null; };
         const splitPhone = ph => { const p = String(ph || ''); if (p.startsWith('+')) { const c = CC.filter(x => x[0] !== 'EG').sort((a, b) => b[1].length - a[1].length).find(x => p.startsWith(x[1])); if (c) return { cc: c[0], num: p.slice(c[1].length) }; } return { cc: 'EG', num: p }; };
         const phoneErr = (cc, T) => { const c = CC.find(x => x[0] === cc) || CC[0]; return c[0] === 'EG' ? T('رقم الموبايل لازم يبقى 11 رقم ويبدأ بـ 010 أو 011 أو 012 أو 015', 'Mobile must be 11 digits starting with 010, 011, 012 or 015') : T('رقم الموبايل مش صحيح لـ ' + c[2] + ' — اكتبه كامل من غير مفتاح الدولة (مثال: ' + c[6] + ')', 'Invalid ' + c[3] + ' mobile number — enter it in full without the country code (e.g. ' + c[6] + ')'); };
-        function PhoneField({ cc, num, onCc, onNum, T, ph, inp }) { const c = CC.find(x => x[0] === cc) || CC[0];
-            return <div className="flex gap-2" dir="ltr"><select value={cc} onChange={e => onCc(e.target.value)} className={inp + ' !w-[128px] shrink-0 text-left px-2'} aria-label={T('مفتاح الدولة', 'Country code')}>{CC.map(x => <option key={x[0]} value={x[0]}>{x[4] + ' ' + x[1] + ' ' + T(x[2], x[3])}</option>)}</select>
+        // v3.5: قايمة الدول بأعلام صور (الويندوز مبيعرضش أعلام الإيموجي)
+        const Flag = ({ c }) => <img src={'https://flagcdn.com/w40/' + c.toLowerCase() + '.png'} alt="" width="22" height="16" className="rounded-[3px] shadow-sm object-cover shrink-0" style={{ width: 22, height: 16 }} loading="lazy" />;
+        function PhoneField({ cc, num, onCc, onNum, T, ph, inp }) { const c = CC.find(x => x[0] === cc) || CC[0]; const [open, setOpen] = useState(false), box = useRef(null);
+            useEffect(() => { if (!open) return; const h = e => { if (box.current && !box.current.contains(e.target)) setOpen(false); }; document.addEventListener('mousedown', h); document.addEventListener('touchstart', h); return () => { document.removeEventListener('mousedown', h); document.removeEventListener('touchstart', h); }; }, [open]);
+            return <div className="flex gap-2" dir="ltr"><div className="relative shrink-0" ref={box}>
+                <button type="button" onClick={() => setOpen(o => !o)} className={inp + ' !w-auto flex items-center gap-1.5 px-3'} aria-label={T('مفتاح الدولة', 'Country code')} data-cc-btn><Flag c={c[0]} /><span className="text-sm">{c[1]}</span><span className="text-[10px] text-gray-400">▼</span></button>
+                {open && <div className="absolute z-50 mt-1 left-0 w-64 max-h-72 overflow-y-auto bg-white border border-gray-200 rounded-2xl shadow-xl py-1" dir="rtl" data-cc-list>{CC.map(x => <button key={x[0]} type="button" onClick={() => { onCc(x[0]); setOpen(false); }} className={'w-full flex items-center gap-2 px-3 py-2 text-sm font-bold text-right hover:bg-gold-50 ' + (x[0] === cc ? 'bg-gold-50' : '')}><Flag c={x[0]} /><span className="flex-1">{T(x[2], x[3])}</span><span className="text-gray-500 text-xs" dir="ltr">{x[1]}</span></button>)}</div>}</div>
                 <input required type="tel" inputMode="numeric" maxLength={20} value={num} onChange={e => onNum(e.target.value)} placeholder={ph || c[6]} dir="ltr" className={inp + ' text-left flex-1 min-w-0'} /></div>; }
         const bkPhoneKey = ph => String(ph || '').replace(/\D/g, '').slice(-10);
         const bkPb = list => ({ list, toks: list.map(x => x.t), at: Date.now() });
